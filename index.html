@@ -33,7 +33,7 @@
   --bad:#ff7b72; --bad-bg:#3b1a1a; --miss-bg:#33224f;
 }
 html { scroll-padding-top: env(safe-area-inset-top, 0px); }
-* { box-sizing: border-box; }
+- { box-sizing: border-box; }
 body { margin:0; background:var(--bg); color:var(--text);
   font-family:-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif; font-size:16px; line-height:1.4; }
 main { max-width:760px; margin:0 auto; padding:14px 12px 40px; }
@@ -467,15 +467,15 @@ details > summary { cursor:pointer; font-weight:600; }
     return n === 14 ? "штрихкод коробки (ITF-14)" : n === 13 ? "EAN-13 (штука или упаковка)" : n === 12 ? "UPC-A" : n === 8 ? "EAN-8" : n + " цифр";
   }
 
-  // ---------- Gemini ----------
+  // ---------- Gemini / ИИ ----------
   function explain(err) {
-    var c = err && err.code, m = (err && err.msg) || "";
-    if (c === "net") return "Нет связи с Google. Проверь интернет и включён ли обходной путь (VPN).";
-    if (c === 401 || (c === 400 && /api key|API_KEY/i.test(m))) return "Ключ не подходит. Проверь, что скопировал его целиком.";
-    if (c === 403 || /location|region/i.test(m)) return "Google отказал в доступе: возможно, не включён обходной путь или ключ без прав.\n" + m;
+    var c = err && err.code, m = (err && (err.msg || err.message)) || (typeof err === "string" ? err : "");
+    if (c === "net") return "Нет связи с ИИ. Проверь интернет и включён ли обходной путь (VPN).";
+    if (c === 401 || (c === 400 && /api key|API_KEY|invalid_api_key/i.test(m))) return "Ключ не подходит. Проверь, что скопировал его целиком.";
+    if (c === 403 || /location|region/i.test(m)) return "Отказ в доступе: проверь VPN или права ключа.\n" + m;
     if (c === 404) return "Такой модели нет. Выбери другую в настройках.\n" + m;
-    if (c === 429) return "Достигнут бесплатный лимит запросов. Подожди минуту (или до завтра, если исчерпан дневной лимит) и нажми кнопку снова.";
-    if (c === 503 || c === 500) return "Сервис Gemini перегружен. Попробуй через минуту.";
+    if (c === 429) return "Достигнут лимит запросов. Подожди минуту и нажми кнопку снова.";
+    if (c === 503 || c === 500) return "Сервис ИИ перегружен. Попробуй через минуту.";
     return "Ошибка: " + (m || c || "неизвестно");
   }
 
@@ -556,43 +556,77 @@ details > summary { cursor:pointer; font-weight:600; }
     throw { code: "json", msg: "Не удалось разобрать ответ. Нажми кнопку ещё раз." };
   }
 
-  // ---------- картинки ----------
+  // ---------- картинки (безопасно для iOS / WebKit) ----------
   function blobToB64(blob) {
     return new Promise(function (res, rej) {
       var r = new FileReader();
       r.onload = function () { res(String(r.result).split(",")[1]); };
-      r.onerror = function () { rej(new Error("read")); };
+      r.onerror = function () { rej(new Error("Ошибка чтения файла")); };
       r.readAsDataURL(blob);
     });
   }
-  async function bitmapOf(file) { return createImageBitmap(file, { imageOrientation: "from-image" }); }
-  function canvasBlob(c) { return new Promise(function (res) { c.toBlob(res, "image/jpeg", 0.88); }); }
+  function loadImgEl(file) {
+    return new Promise(function (res, rej) {
+      var u = URL.createObjectURL(file), im = new Image();
+      im.onload = function () { URL.revokeObjectURL(u); res(im); };
+      im.onerror = function () { URL.revokeObjectURL(u); rej(new Error("Не удалось декодировать фото")); };
+      im.src = u;
+    });
+  }
+  async function bitmapOf(file) {
+    if (window.createImageBitmap) {
+      try { return await createImageBitmap(file, { imageOrientation: "from-image" }); } catch (e) {}
+      try { return await createImageBitmap(file); } catch (e) {}
+    }
+    return loadImgEl(file);
+  }
+  function imgSize(src) {
+    return { w: src.naturalWidth || src.videoWidth || src.width, h: src.naturalHeight || src.videoHeight || src.height };
+  }
+  function freeImg(src) { if (src && src.close) try { src.close(); } catch (e) {} }
+  function freeCanvas(c) { if (c) { c.width = 0; c.height = 0; } }
+
+  function canvasBlob(c) {
+    return new Promise(function (res, rej) {
+      try {
+        c.toBlob(function (b) {
+          freeCanvas(c);
+          if (b) res(b); else rej(new Error("Не удалось сжать фото (нехватка памяти)"));
+        }, "image/jpeg", 0.85);
+      } catch (e) { freeCanvas(c); rej(e); }
+    });
+  }
 
   async function wholeImage(file, maxSide) {
-    var bmp = await bitmapOf(file);
-    var s = Math.min(1, maxSide / Math.max(bmp.width, bmp.height));
+    var bmp = await bitmapOf(file), sz = imgSize(bmp);
+    var s = Math.min(1, maxSide / Math.max(sz.w, sz.h));
     var c = document.createElement("canvas");
-    c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+    c.width = Math.max(1, Math.round(sz.w * s));
+    c.height = Math.max(1, Math.round(sz.h * s));
     c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
-    if (bmp.close) bmp.close();
+    freeImg(bmp);
     return canvasBlob(c);
   }
 
   async function strips(file) {
-    var bmp = await bitmapOf(file);
-    var W = bmp.width, H = bmp.height;
-    var n = H / W > 1.6 ? 3 : (H / W > 1.0 ? 2 : 1);
+    var bmp = await bitmapOf(file), sz = imgSize(bmp);
+    var W = sz.w, H = sz.h;
+    var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+    var maxW = isIOS ? 1400 : 1800;
+    var n = H / W > 1.5 ? (isIOS ? 2 : 3) : (H / W > 1.05 ? 2 : 1);
     var overlap = Math.round(H * 0.07), step = Math.ceil(H / n), out = [];
     for (var i = 0; i < n; i++) {
       var y0 = Math.max(0, i * step - (i ? overlap : 0));
       var y1 = Math.min(H, (i + 1) * step + (i < n - 1 ? overlap : 0));
-      var sc = Math.min(1, 2000 / W);
+      var sc = Math.min(1, maxW / W);
       var c = document.createElement("canvas");
-      c.width = Math.round(W * sc); c.height = Math.round((y1 - y0) * sc);
+      c.width = Math.max(1, Math.round(W * sc));
+      c.height = Math.max(1, Math.round((y1 - y0) * sc));
       c.getContext("2d").drawImage(bmp, 0, y0, W, y1 - y0, 0, 0, c.width, c.height);
-      var b = await canvasBlob(c); if (b) out.push(b);
+      var b = await canvasBlob(c);
+      if (b) out.push(b);
     }
-    if (bmp.close) bmp.close();
+    freeImg(bmp);
     return out;
   }
 
@@ -606,6 +640,7 @@ details > summary { cursor:pointer; font-weight:600; }
         var c = document.createElement("canvas"); c.width = b.width; c.height = b.height;
         c.getContext("2d").drawImage(b, 0, 0); if (b.close) b.close();
         var bl = await new Promise(function (r) { c.toBlob(r, "image/jpeg", 0.7); });
+        freeCanvas(c);
         if (bl) u = URL.createObjectURL(bl);
       } catch (e) {}
       p.th = u; if (p.onth) p.onth(u);
@@ -1038,16 +1073,17 @@ details > summary { cursor:pointer; font-weight:600; }
     function add(r) { r.forEach(function (x) { var v = x.rawValue; if (v && !seen[v]) { seen[v] = 1; out.push(v); } }); }
     try { add(await det.detect(bmp)); } catch (e) {}
     if (!out.length) {
-      var W = bmp.width, H = bmp.height, regs = [[0, 0, .6, .6], [.4, 0, .6, .6], [0, .4, .6, .6], [.4, .4, .6, .6], [.2, .2, .6, .6]];
+      var sz = imgSize(bmp), W = sz.w, H = sz.h, regs = [[0, 0, .6, .6], [.4, 0, .6, .6], [0, .4, .6, .6], [.4, .4, .6, .6], [.2, .2, .6, .6]];
       for (var i = 0; i < regs.length && !out.length; i++) {
         var rg = regs[i], sx = Math.round(rg[0] * W), sy = Math.round(rg[1] * H), sw = Math.round(rg[2] * W), sh = Math.round(rg[3] * H);
         var sc = Math.min(1.5, 2600 / Math.max(sw, sh));
         var c = document.createElement("canvas"); c.width = Math.max(1, Math.round(sw * sc)); c.height = Math.max(1, Math.round(sh * sc));
         c.getContext("2d").drawImage(bmp, sx, sy, sw, sh, 0, 0, c.width, c.height);
         try { add(await det.detect(c)); } catch (e) {}
+        freeCanvas(c);
       }
     }
-    if (bmp.close) bmp.close();
+    freeImg(bmp);
     return out;
   }
   async function scanCodes(file) {
@@ -1093,10 +1129,11 @@ details > summary { cursor:pointer; font-weight:600; }
   function rotatePal(p) {
     if (p.run) { setStatus("palStatus", "Снимок уже проверен. Удали его (✕) и добавь заново, если нужно повернуть.", true); return; }
     bitmapOf(p.file).then(function (bmp) {
-      var c = document.createElement("canvas"); c.width = bmp.height; c.height = bmp.width;
+      var sz = imgSize(bmp);
+      var c = document.createElement("canvas"); c.width = Math.max(1, sz.h); c.height = Math.max(1, sz.w);
       var x = c.getContext("2d"); x.translate(c.width, 0); x.rotate(Math.PI / 2); x.drawImage(bmp, 0, 0);
-      if (bmp.close) bmp.close();
-      return new Promise(function (res) { c.toBlob(res, "image/jpeg", 0.92); });
+      freeImg(bmp);
+      return canvasBlob(c);
     }).then(function (bl) {
       if (!bl) return;
       try { URL.revokeObjectURL(p.url); if (p.th && p.th !== p.url) URL.revokeObjectURL(p.th); } catch (e) {}
@@ -1122,7 +1159,8 @@ details > summary { cursor:pointer; font-weight:600; }
       if (stopReq) break;
       setStatus("palStatus", "Смотрю снимок " + (i + 1) + " из " + todo.length + "…");
       try {
-        var blob = await wholeImage(p.file, aiMode === "light" ? 1600 : 2560);
+        var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+        var blob = await wholeImage(p.file, aiMode === "light" ? 1400 : (isIOS ? 1800 : 2560));
         var MR = (p.doc !== "*" && M(p.doc).length) ? M(p.doc) : M();
         var res = await ask([{ text: palPrompt(await scanCodes(p.file), MR) }, { inline_data: { mime_type: "image/jpeg", data: await blobToB64(blob) } }]);
         var run = { id: p.id, pal: p.pal || 1, doc: p.doc, counts: {}, pk: {}, pcs: {}, sizes: {}, psz: {}, conf: {}, notes: {}, rects: {}, seen: {}, extra: [] };
@@ -1807,7 +1845,6 @@ details > summary { cursor:pointer; font-weight:600; }
     for (var i = 0; i < queries.length; i++) {
       var code = queries[i];
 
-      // 1. Open Food Facts
       try {
         var offUrl = "https://world.openfoodfacts.org/api/v2/product/" + code + ".json?fields=product_name,product_name_ru,brands";
         var res = await fetch(offUrl);
@@ -1823,7 +1860,6 @@ details > summary { cursor:pointer; font-weight:600; }
         }
       } catch (e) {}
 
-      // 2. DISAI через CORS-прокси
       try {
         var targetUrl = "https://ru.disai.org/index.php?id=" + code;
         var proxyUrl = "https://api.allorigins.win/get?url=" + encodeURIComponent(targetUrl);
@@ -1907,7 +1943,8 @@ details > summary { cursor:pointer; font-weight:600; }
         rec.src = "сканер";
       } else if (aiReady()) {
         try {
-          var blob = await wholeImage(rec.file, aiMode === "light" ? 1600 : 2560);
+          var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+          var blob = await wholeImage(rec.file, aiMode === "light" ? 1400 : (isIOS ? 1800 : 2560));
           var res = await ask([{ text: BC_PROMPT }, { inline_data: { mime_type: "image/jpeg", data: await blobToB64(blob) } }]);
           var arr = (res && res.barcodes) || []; if (!Array.isArray(arr)) arr = [arr];
           arr.forEach(function (c) {
@@ -1919,7 +1956,6 @@ details > summary { cursor:pointer; font-weight:600; }
         } catch (e) { rec.err = explain(e); }
       } else if (!window.BarcodeDetector) rec.noTools = true;
 
-      // Сортировка: код из накладной на первое место
       if (codes.length > 1) {
         codes.sort(function (a, b) {
           var ha = lookupBc(a).length > 0 ? 1 : 0;
@@ -1929,14 +1965,12 @@ details > summary { cursor:pointer; font-weight:600; }
       }
       rec.codes = codes;
 
-      // Звуковой отклик и поиск в интернете
       if (codes.length) {
         var hasDirectHit = lookupBc(codes[0]).length > 0;
         if (hasDirectHit) {
           beepOk();
         } else {
           beepWarn();
-          // Фоновый поиск в интернете
           fetchOnlineBcName(codes[0]).then(function (onl) {
             if (onl) {
               rec.onlineName = onl;
@@ -1953,7 +1987,7 @@ details > summary { cursor:pointer; font-weight:600; }
       } else {
         beepWarn();
       }
-    } catch (e) { rec.err = "Не удалось обработать фото."; beepWarn(); }
+    } catch (e) { rec.err = explain(e); beepWarn(); }
     rec.state = "done"; renderBc();
   }
   function addBc(list) {
